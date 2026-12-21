@@ -4,7 +4,9 @@ ARG BUILD_DATE=
 ARG GIT_SHA=unknown
 ARG GIT_REF=unknown
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY wheels/ /wheels/
+RUN pip install --no-cache-dir --no-index --find-links=/wheels -r requirements.txt \
+ && rm -rf /wheels
 COPY main.py .
 RUN mkdir -p /data \
  && BD="$BUILD_DATE"; \
