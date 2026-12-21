@@ -131,6 +131,52 @@ class ApiWorkflowTests(unittest.TestCase):
         self.assertIn("value_date", tx_cols)
         self.assertTrue(any(row[0] == "restore" for row in audit_rows))
 
+    def test_commbank_csv_headed_and_legacy_formats(self):
+        headed = (
+            '"Transaction Date","Description","Amount","Balance"\n'
+            '"21/12/2026","Breadtop (Parkmore)","-4.4","8678.61"\n'
+            '"20/12/2026","Fast Transfer from Anthony Chen Income Income","1500","9986.01"\n'
+        ).encode()
+        parse_new = self.client.post(
+            "/api/import/commbank/parse",
+            headers=self.headers,
+            files={"file": ("headed.csv", headed, "text/csv")},
+        )
+        self.assertEqual(parse_new.status_code, 200, parse_new.text)
+        body = parse_new.json()
+        self.assertEqual(body["skipped"], 0)
+        self.assertEqual(len(body["rows"]), 2)
+        self.assertEqual(body["rows"][0]["date"], "2026-12-21")
+        self.assertEqual(body["rows"][0]["amount"], -4.4)
+        self.assertEqual(body["rows"][0]["merchant"], "Breadtop (Parkmore)")
+        self.assertEqual(body["rows"][1]["amount"], 1500.0)
+
+        legacy = b"21/12/2026,-4.40,Breadtop (Parkmore),8678.61\n"
+        parse_old = self.client.post(
+            "/api/import/commbank/parse",
+            headers=self.headers,
+            files={"file": ("legacy.csv", legacy, "text/csv")},
+        )
+        self.assertEqual(parse_old.status_code, 200, parse_old.text)
+        old_body = parse_old.json()
+        self.assertEqual(old_body["skipped"], 0)
+        self.assertEqual(len(old_body["rows"]), 1)
+        self.assertEqual(old_body["rows"][0]["amount"], -4.4)
+
+        created = self.client.post("/api/transactions", headers=self.headers, json={
+            "date": "2026-12-20", "value_date": "2026-12-21", "amount": -4.4,
+            "merchant": "Breadtop (Parkmore)", "category": "Food", "notes": None,
+            "person1_pct": 0.5, "is_transfer": False, "is_starting_balance": False,
+        })
+        self.assertEqual(created.status_code, 200, created.text)
+        attach = self.client.post(
+            "/api/import/attach-statement-dates",
+            headers=self.headers,
+            files={"file": ("headed.csv", headed, "text/csv")},
+        )
+        self.assertEqual(attach.status_code, 200, attach.text)
+        self.assertGreaterEqual(attach.json()["updated"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

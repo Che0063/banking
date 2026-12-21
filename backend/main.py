@@ -779,18 +779,12 @@ async def attach_statement_dates(file: UploadFile = File(...)):
 
     updated = 0; unmatched = 0
     try:
-        text = content.decode("utf-8", errors="replace")
+        parsed_rows, _skipped = iter_commbank_csv(content)
     except Exception:
         raise HTTPException(400, "Could not decode file")
 
-    reader = csv.reader(io.StringIO(text))
-    for row in reader:
-        if len(row) < 3: continue
+    for statement_date, amount, description in parsed_rows:
         try:
-            statement_date = parse_date(row[0].strip())
-            if not statement_date: continue
-            amount = float(row[1].strip())
-            description = row[2].strip()
             value_date = extract_value_date(description) or statement_date
             merchant = clean_merchant(description)
             if len(merchant) < 2: continue
@@ -1111,29 +1105,117 @@ async def restore_db(file: UploadFile = File(...)):
 
 
 # ── Import ────────────────────────────────────────────────────────────────────
-def parse_rows_commbank(content_bytes: bytes, conn) -> tuple:
+_COMMBANK_DATE_HEADERS = {"date", "transaction date", "statement date"}
+_COMMBANK_AMOUNT_HEADERS = {"amount", "transaction amount"}
+_COMMBANK_DESC_HEADERS = {"description", "details", "narrative", "transaction details"}
+
+
+def parse_amount(raw: str) -> float:
+    s = str(raw).strip().replace('"', "").replace("+", "").replace("$", "").replace(",", "")
+    if s.startswith("(") and s.endswith(")"):
+        s = "-" + s[1:-1]
+    return float(s)
+
+
+def _looks_like_amount(raw: str) -> bool:
+    try:
+        parse_amount(raw)
+        return True
+    except Exception:
+        return False
+
+
+def _commbank_layout_from_header(row) -> Optional[dict]:
+    lowered = [str(c).strip().lower() for c in row]
+    idx = {}
+    for i, name in enumerate(lowered):
+        if "date" not in idx and name in _COMMBANK_DATE_HEADERS:
+            idx["date"] = i
+        elif "amount" not in idx and name in _COMMBANK_AMOUNT_HEADERS:
+            idx["amount"] = i
+        elif "description" not in idx and name in _COMMBANK_DESC_HEADERS:
+            idx["description"] = i
+    if {"date", "amount", "description"} <= idx.keys():
+        return idx
+    return None
+
+
+def _infer_commbank_layout(row) -> Optional[dict]:
+    """Detect headerless CommBank layouts from a data row.
+
+    Legacy NetBank: Date, Amount, Description[, Balance]
+    Newer export:   Transaction Date, Description, Amount, Balance
+    """
+    if len(row) < 3 or not parse_date(str(row[0]).strip()):
+        return None
+    col1_amt = _looks_like_amount(row[1])
+    col2_amt = _looks_like_amount(row[2])
+    if col1_amt and not col2_amt:
+        return {"date": 0, "amount": 1, "description": 2}
+    if not col1_amt and col2_amt:
+        return {"date": 0, "description": 1, "amount": 2}
+    if col1_amt:
+        # Ambiguous numeric description; keep the historical column order.
+        return {"date": 0, "amount": 1, "description": 2}
+    return None
+
+
+def iter_commbank_csv(content_bytes: bytes):
+    """Yield (statement_date, amount, description) from a CommBank CSV.
+
+    Supports the older headerless NetBank export and the newer headed export
+    with columns Transaction Date / Description / Amount / Balance.
+    Returns (rows, skipped).
+    """
     text = content_bytes.decode("utf-8-sig")
     reader = csv.reader(io.StringIO(text))
-    pending = []; skipped = 0
-    cfg = get_dup_config(conn)
+    layout = None
+    parsed = []
+    skipped = 0
     for row in reader:
-        if len(row) < 3 or row[0].strip().lower() in ("date",""): continue
+        if not row or all(not str(c).strip() for c in row):
+            continue
+        header = _commbank_layout_from_header(row)
+        if header:
+            layout = header
+            continue
+        if layout is None:
+            layout = _infer_commbank_layout(row)
+        if layout is None:
+            skipped += 1
+            continue
         try:
-            desktop_date = parse_date(row[0].strip())
-            if not desktop_date: skipped += 1; continue
-            amount = float(row[1].strip().replace('"','').replace('+',''))
-            description = row[2].strip()
-            value_date = extract_value_date(description)
-            merchant = clean_merchant(description) or description
-            category = guess_category(description, conn)
-            is_transfer = 1 if category == "Transfer" else 0
-            dup = find_duplicate(conn, desktop_date, amount, merchant, cfg)
-            pending.append({
-                "date": desktop_date, "value_date": value_date, "amount": amount,
-                "merchant": merchant, "category": category, "is_transfer": is_transfer,
-                "duplicate_of": dup,
-            })
-        except Exception: skipped += 1
+            need = max(layout.values()) + 1
+            if len(row) < need:
+                skipped += 1
+                continue
+            statement_date = parse_date(str(row[layout["date"]]).strip())
+            if not statement_date:
+                skipped += 1
+                continue
+            amount = parse_amount(row[layout["amount"]])
+            description = str(row[layout["description"]]).strip()
+            parsed.append((statement_date, amount, description))
+        except Exception:
+            skipped += 1
+    return parsed, skipped
+
+
+def parse_rows_commbank(content_bytes: bytes, conn) -> tuple:
+    pending = []
+    cfg = get_dup_config(conn)
+    parsed, skipped = iter_commbank_csv(content_bytes)
+    for desktop_date, amount, description in parsed:
+        value_date = extract_value_date(description)
+        merchant = clean_merchant(description) or description
+        category = guess_category(description, conn)
+        is_transfer = 1 if category == "Transfer" else 0
+        dup = find_duplicate(conn, desktop_date, amount, merchant, cfg)
+        pending.append({
+            "date": desktop_date, "value_date": value_date, "amount": amount,
+            "merchant": merchant, "category": category, "is_transfer": is_transfer,
+            "duplicate_of": dup,
+        })
     return pending, skipped
 
 def parse_rows_xlsx(content_bytes: bytes, conn) -> tuple:
