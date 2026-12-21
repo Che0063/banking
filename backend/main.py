@@ -213,7 +213,7 @@ def clean_merchant(desc: str) -> str:
 
 def get_categories_list(conn) -> List[str]:
     return [r["name"] for r in conn.execute(
-        "SELECT name FROM categories ORDER BY is_default DESC, name ASC").fetchall()]
+        "SELECT name FROM categories ORDER BY name COLLATE NOCASE ASC").fetchall()]
 
 def apply_rules_to_merchant(merchant: str, conn) -> Optional[str]:
     rules = conn.execute(
@@ -227,20 +227,35 @@ def apply_rules_to_merchant(merchant: str, conn) -> Optional[str]:
         except re.error: continue
     return None
 
+def _contains_keyword(text: str, keyword: str) -> bool:
+    k = keyword.strip().lower()
+    if not k:
+        return False
+    if " " in k:
+        return k in text
+    return re.search(r'(?<![a-z0-9])' + re.escape(k) + r'(?![a-z0-9])', text) is not None
+
+
+def _matches_any(text: str, keywords) -> bool:
+    return any(_contains_keyword(text, k) for k in keywords)
+
+
 def guess_category(desc: str, conn=None) -> str:
     if conn:
         matched = apply_rules_to_merchant(desc, conn)
         if matched: return matched
     d = desc.lower()
-    if any(k in d for k in ["woolworths","coles","aldi","iga","market","lanka","saccas","supermarket"]): return "Groceries"
-    if any(k in d for k in ["ptv","myki","uber","taxi","cab","fuel","bp ","petrol","atlas fuel"]): return "Transport"
-    if any(k in d for k in ["fast transfer from","transfer from"]): return "Income"
-    if any(k in d for k in ["transfer to","bpay","payto"]): return "Transfer"
-    if any(k in d for k in ["medibank","bupa","pharmacy","chemist","clinic","hospital","dental","medical","physio","medicare"]): return "Health"
-    if any(k in d for k in ["restaurant","cafe","mcdonald","kfc","hungry","pizza","sushi","subway","dominos","bakery"]): return "Food"
-    if any(k in d for k in ["kmart","bunnings","ikea","officeworks","harvey"]): return "Home"
-    if any(k in d for k in ["vodafone","exetel","optus","telstra"]): return "Utilities"
-    if any(k in d for k in ["salary","wage","payroll","income"]): return "Income"
+    # Transfers first so merchant keywords cannot steal them
+    # (e.g. "aldi" inside "Maldives", "lanka" inside "Sri Lanka").
+    if _matches_any(d, ["fast transfer from", "transfer from"]): return "Income"
+    if _matches_any(d, ["transfer to", "bpay", "payto"]): return "Transfer"
+    if _matches_any(d, ["woolworths", "coles", "aldi", "iga", "market", "saccas", "supermarket"]): return "Groceries"
+    if _matches_any(d, ["ptv", "myki", "uber", "taxi", "cab", "fuel", "bp", "petrol", "atlas fuel"]): return "Transport"
+    if _matches_any(d, ["medibank", "bupa", "pharmacy", "chemist", "clinic", "hospital", "dental", "medical", "physio", "medicare"]): return "Health"
+    if _matches_any(d, ["restaurant", "cafe", "mcdonald", "kfc", "hungry", "pizza", "sushi", "subway", "dominos", "bakery", "donut", "donuts", "canteen"]): return "Food"
+    if _matches_any(d, ["kmart", "bunnings", "ikea", "officeworks", "harvey"]): return "Home"
+    if _matches_any(d, ["vodafone", "exetel", "optus", "telstra"]): return "Utilities"
+    if _matches_any(d, ["salary", "wage", "payroll", "income"]): return "Income"
     return "Unassigned"
 
 def row_to_tx(row) -> dict:
@@ -380,6 +395,7 @@ class BulkEditIn(BaseModel):
 
 class RuleIn(BaseModel):
     pattern: str; category: str; use_regex: bool = False
+    apply_existing: bool = False
 
 class ImportPresetIn(BaseModel):
     name: str; source: str; notes: Optional[str] = None
@@ -664,16 +680,41 @@ def list_rules():
 
 @app.post("/api/rules", dependencies=[Depends(check_auth)])
 def create_rule(rule: RuleIn):
+    if not rule.pattern.strip(): raise HTTPException(400, "Pattern required")
     if rule.use_regex:
         try: re.compile(rule.pattern)
         except re.error as e: raise HTTPException(400, f"Invalid regex: {e}")
     conn = get_db()
     mo = conn.execute("SELECT COALESCE(MAX(sort_order),0) FROM rules").fetchone()[0]
-    conn.execute("INSERT INTO rules (pattern,category,use_regex,sort_order) VALUES (?,?,?,?)",
-                 (rule.pattern, rule.category, int(rule.use_regex), mo + 1))
+    cur = conn.execute("INSERT INTO rules (pattern,category,use_regex,sort_order) VALUES (?,?,?,?)",
+                       (rule.pattern.strip(), rule.category, int(rule.use_regex), mo + 1))
+    rule_id = cur.lastrowid
+    updated = 0
+    if rule.apply_existing:
+        rows = conn.execute("SELECT id, merchant FROM transactions WHERE is_starting_balance=0").fetchall()
+        for tx in rows:
+            merchant = tx["merchant"] or ""
+            matched = False
+            try:
+                if rule.use_regex:
+                    matched = bool(re.search(rule.pattern, merchant, re.IGNORECASE))
+                else:
+                    matched = rule.pattern.lower() in merchant.lower()
+            except re.error:
+                matched = False
+            if matched:
+                conn.execute(
+                    "UPDATE transactions SET category=?, is_transfer=? WHERE id=?",
+                    (rule.category, 1 if rule.category == "Transfer" else 0, tx["id"]),
+                )
+                updated += 1
+        audit(conn, "apply_rule", "rule", rule_id, {"updated": updated, "pattern": rule.pattern})
     conn.commit()
-    row = conn.execute("SELECT * FROM rules WHERE id=last_insert_rowid()").fetchone()
-    conn.close(); return dict(row)
+    row = conn.execute("SELECT * FROM rules WHERE id=?", (rule_id,)).fetchone()
+    conn.close()
+    out = dict(row)
+    out["updated"] = updated
+    return out
 
 @app.put("/api/rules/{rule_id}", dependencies=[Depends(check_auth)])
 def update_rule(rule_id: int, body: dict):
@@ -722,6 +763,20 @@ def apply_rules(body: dict):
         cat = apply_rules_to_merchant(row["merchant"], conn)
         if cat: conn.execute("UPDATE transactions SET category=? WHERE id=?", (cat, tx_id)); updated += 1
     conn.commit(); conn.close(); return {"updated": updated}
+
+@app.get("/api/rules/suggest-pattern", dependencies=[Depends(check_auth)])
+def suggest_rule_pattern(merchant: str = "", category: str = ""):
+    raw = (merchant or "").strip()
+    pattern = re.sub(r"\s*\([^)]*\)\s*", " ", raw)
+    pattern = re.sub(r"\s+", " ", pattern).strip() or raw
+    match_count = 0
+    if pattern:
+        conn = get_db()
+        rows = conn.execute("SELECT merchant FROM transactions WHERE is_starting_balance=0").fetchall()
+        conn.close()
+        match_count = sum(1 for r in rows if pattern.lower() in (r["merchant"] or "").lower())
+    return {"pattern": pattern, "category": category, "match_count": match_count}
+
 
 @app.get("/api/rules/suggestions", dependencies=[Depends(check_auth)])
 def rule_suggestions():
