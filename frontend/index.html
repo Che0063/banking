@@ -227,11 +227,18 @@ function SplitInput({label,pct,onPctChange,amount,readonly}){
 }
 
 // ── Tx Modal ──────────────────────────────────────────────────────────────────
+function suggestRulePattern(merchant){
+  const raw=String(merchant||'').trim();
+  return raw.replace(/\s*\([^)]*\)\s*/g,' ').replace(/\s+/g,' ').trim()||raw;
+}
 function TxModal({tx,onClose,onSave,onSaveNext,hasNext,settings,categories}){
   const isEdit=!!tx?.id;
-  const [f,setF]=useState({date:tx?.date||today(),vd:tx?.value_date||'',amount:tx?.amount!=null?String(tx.amount):'',merchant:tx?.merchant||'',category:tx?.category||(categories[0]||'Groceries'),notes:tx?.notes||'',p1pct:tx?.person1_pct!=null?String(Math.round(tx.person1_pct*100)):'',is_sb:tx?.is_starting_balance||false});
+  const defaultCat=tx?.category||(categories.includes('Unassigned')?'Unassigned':(categories[0]||'Unassigned'));
+  const [f,setF]=useState({date:tx?.date||today(),vd:tx?.value_date||'',amount:tx?.amount!=null?String(tx.amount):'',merchant:tx?.merchant||'',category:defaultCat,notes:tx?.notes||'',p1pct:tx?.person1_pct!=null?String(Math.round(tx.person1_pct*100)):'',is_sb:tx?.is_starting_balance||false});
   const [saving,setSaving]=useState(false);const [err,setErr]=useState('');
-  useEffect(()=>{setF({date:tx?.date||today(),vd:tx?.value_date||'',amount:tx?.amount!=null?String(tx.amount):'',merchant:tx?.merchant||'',category:tx?.category||(categories[0]||'Groceries'),notes:tx?.notes||'',p1pct:tx?.person1_pct!=null?String(Math.round(tx.person1_pct*100)):'',is_sb:tx?.is_starting_balance||false});setErr('');},[tx?.id]);
+  const [makeRule,setMakeRule]=useState(false);const [rulePattern,setRulePattern]=useState('');const [applyExisting,setApplyExisting]=useState(true);
+  useEffect(()=>{setF({date:tx?.date||today(),vd:tx?.value_date||'',amount:tx?.amount!=null?String(tx.amount):'',merchant:tx?.merchant||'',category:tx?.category||(categories.includes('Unassigned')?'Unassigned':(categories[0]||'Unassigned')),notes:tx?.notes||'',p1pct:tx?.person1_pct!=null?String(Math.round(tx.person1_pct*100)):'',is_sb:tx?.is_starting_balance||false});setErr('');setMakeRule(false);setRulePattern(suggestRulePattern(tx?.merchant||''));setApplyExisting(true);},[tx?.id]);
+  useEffect(()=>{setRulePattern(suggestRulePattern(f.merchant));},[f.merchant]);
   const set=(k,v)=>setF(x=>({...x,[k]:v}));
   const amount=parseFloat(f.amount)||0;
   const p1pct=f.p1pct===''?null:parseFloat(f.p1pct)/100;
@@ -243,11 +250,14 @@ function TxModal({tx,onClose,onSave,onSaveNext,hasNext,settings,categories}){
     setSaving(true);
     try{
       await onSave(payload(),{next});
+      if(makeRule&&rulePattern.trim()&&f.category){
+        await authFetch(`${API}/api/rules`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pattern:rulePattern.trim(),category:f.category,use_regex:false,apply_existing:applyExisting})});
+      }
       setSaving(false);
       if(next&&onSaveNext)onSaveNext();else onClose();
     }catch{setErr('Save failed.');setSaving(false);}
   };
-  return(<div className="overlay" onClick={e=>e.target===e.currentTarget&&onClose()}><div className="modal"><div className="mhdr"><h3>{isEdit?'Edit Transaction':'Add Transaction'}</h3><button className="btn btn-ghost btn-sm" onClick={onClose}><I n="x"/></button></div><div className="mbody"><div className="form-grid"><div className="form-grid form-2"><div className="form-group"><label className="form-label">Statement Date</label><input type="date" className="form-input" value={f.date} onChange={e=>set('date',e.target.value)}/></div><div className="form-group"><label className="form-label">Mobile Date</label><input type="date" className="form-input" value={f.vd} onChange={e=>set('vd',e.target.value)}/>{!f.vd&&<span className="form-hint">Blank = Pending</span>}</div></div><div className="form-group"><label className="form-label">Amount ($)</label><input type="number" className="form-input" step="0.01" placeholder="-25.00" value={f.amount} onChange={e=>set('amount',e.target.value)}/></div><div className="form-group"><label className="form-label">Merchant</label><input type="text" className="form-input" value={f.merchant} onChange={e=>set('merchant',e.target.value)}/></div><div className="form-grid form-2"><div className="form-group"><label className="form-label">Category</label><select className="form-select" value={f.category} onChange={e=>set('category',e.target.value)}>{categories.map(c=><option key={c}>{c}</option>)}</select></div><div className="form-group"><label className="form-label">Notes</label><input type="text" className="form-input" value={f.notes} onChange={e=>set('notes',e.target.value)}/></div></div><div className="form-group"><label className="form-label">Split</label><div style={{display:'flex',gap:8,marginBottom:6}}><label style={{display:'flex',alignItems:'center',gap:5,padding:'4px 10px',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',cursor:'pointer',fontSize:12.5,background:f.p1pct==='0'?'var(--accent-light)':'',borderColor:f.p1pct==='0'?'var(--accent)':''}}><input type="checkbox" checked={f.p1pct==='0'} onChange={()=>set('p1pct',f.p1pct==='0'?'':'0')} style={{accentColor:'var(--accent)'}}/><span>100% {settings.person2_name}</span></label><label style={{display:'flex',alignItems:'center',gap:5,padding:'4px 10px',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',cursor:'pointer',fontSize:12.5,background:f.p1pct==='100'?'#eef2ff':'',borderColor:f.p1pct==='100'?'#6366f1':''}}><input type="checkbox" checked={f.p1pct==='100'} onChange={()=>set('p1pct',f.p1pct==='100'?'':'100')} style={{accentColor:'#6366f1'}}/><span>100% {settings.person1_name}</span></label><label style={{display:'flex',alignItems:'center',gap:5,padding:'4px 10px',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',cursor:'pointer',fontSize:12.5,background:p1pct===0.5?'#f0fdf4':'',borderColor:p1pct===0.5?'#16a34a':''}}><input type="checkbox" checked={p1pct===0.5} onChange={()=>set('p1pct',p1pct===0.5?'':'50')} style={{accentColor:'#16a34a'}}/><span>50/50</span></label></div><SplitInput label={settings.person1_name} pct={p1pct} onPctChange={v=>set('p1pct',v)} amount={amount}/><SplitInput label={settings.person2_name} pct={p2pct} readonly amount={amount}/>{f.p1pct===''&&<p style={{fontSize:12,color:'var(--warn)',marginTop:4}}>No split entered → Pending</p>}</div>{err&&<p style={{color:'var(--danger)',fontSize:13}}>{err}</p>}</div></div><div className="mfoot"><button className="btn btn-secondary" onClick={onClose}>Cancel</button>{isEdit&&hasNext&&<button className="btn btn-secondary" onClick={()=>save(true)} disabled={saving}>{saving?'Saving…':'Save & Next'}</button>}<button className="btn btn-primary" onClick={()=>save(false)} disabled={saving}>{saving?'Saving…':isEdit?'Save Changes':'Add'}</button></div></div></div>);
+  return(<div className="overlay" onClick={e=>e.target===e.currentTarget&&onClose()}><div className="modal"><div className="mhdr"><h3>{isEdit?'Edit Transaction':'Add Transaction'}</h3><button className="btn btn-ghost btn-sm" onClick={onClose}><I n="x"/></button></div><div className="mbody"><div className="form-grid"><div className="form-grid form-2"><div className="form-group"><label className="form-label">Statement Date</label><input type="date" className="form-input" value={f.date} onChange={e=>set('date',e.target.value)}/></div><div className="form-group"><label className="form-label">Mobile Date</label><input type="date" className="form-input" value={f.vd} onChange={e=>set('vd',e.target.value)}/>{!f.vd&&<span className="form-hint">Blank = Pending</span>}</div></div><div className="form-group"><label className="form-label">Amount ($)</label><input type="number" className="form-input" step="0.01" placeholder="-25.00" value={f.amount} onChange={e=>set('amount',e.target.value)}/></div><div className="form-group"><label className="form-label">Merchant</label><input type="text" className="form-input" value={f.merchant} onChange={e=>set('merchant',e.target.value)}/></div><div className="form-grid form-2"><div className="form-group"><label className="form-label">Category</label><select className="form-select" value={f.category} onChange={e=>set('category',e.target.value)}>{categories.map(c=><option key={c}>{c}</option>)}</select></div><div className="form-group"><label className="form-label">Notes</label><input type="text" className="form-input" value={f.notes} onChange={e=>set('notes',e.target.value)}/></div></div>{f.merchant.trim()&&f.category&&<div className="form-group" style={{padding:10,border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',background:'var(--surface2)'}}><label style={{display:'flex',alignItems:'center',gap:8,fontSize:13,cursor:'pointer'}}><input type="checkbox" checked={makeRule} onChange={e=>setMakeRule(e.target.checked)}/>Also save a rule: if details include this text, use {f.category}</label>{makeRule&&<div style={{marginTop:8,display:'grid',gap:8}}><input className="form-input" value={rulePattern} onChange={e=>setRulePattern(e.target.value)} placeholder="e.g. Cinnamon Gate"/><label style={{display:'flex',alignItems:'center',gap:8,fontSize:12.5,cursor:'pointer'}}><input type="checkbox" checked={applyExisting} onChange={e=>setApplyExisting(e.target.checked)}/>Apply this rule to existing matching transactions</label></div>}</div>}<div className="form-group"><label className="form-label">Split</label><div style={{display:'flex',gap:8,marginBottom:6}}><label style={{display:'flex',alignItems:'center',gap:5,padding:'4px 10px',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',cursor:'pointer',fontSize:12.5,background:f.p1pct==='0'?'var(--accent-light)':'',borderColor:f.p1pct==='0'?'var(--accent)':''}}><input type="checkbox" checked={f.p1pct==='0'} onChange={()=>set('p1pct',f.p1pct==='0'?'':'0')} style={{accentColor:'var(--accent)'}}/><span>100% {settings.person2_name}</span></label><label style={{display:'flex',alignItems:'center',gap:5,padding:'4px 10px',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',cursor:'pointer',fontSize:12.5,background:f.p1pct==='100'?'#eef2ff':'',borderColor:f.p1pct==='100'?'#6366f1':''}}><input type="checkbox" checked={f.p1pct==='100'} onChange={()=>set('p1pct',f.p1pct==='100'?'':'100')} style={{accentColor:'#6366f1'}}/><span>100% {settings.person1_name}</span></label><label style={{display:'flex',alignItems:'center',gap:5,padding:'4px 10px',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',cursor:'pointer',fontSize:12.5,background:p1pct===0.5?'#f0fdf4':'',borderColor:p1pct===0.5?'#16a34a':''}}><input type="checkbox" checked={p1pct===0.5} onChange={()=>set('p1pct',p1pct===0.5?'':'50')} style={{accentColor:'#16a34a'}}/><span>50/50</span></label></div><SplitInput label={settings.person1_name} pct={p1pct} onPctChange={v=>set('p1pct',v)} amount={amount}/><SplitInput label={settings.person2_name} pct={p2pct} readonly amount={amount}/>{f.p1pct===''&&<p style={{fontSize:12,color:'var(--warn)',marginTop:4}}>No split entered → Pending</p>}</div>{err&&<p style={{color:'var(--danger)',fontSize:13}}>{err}</p>}</div></div><div className="mfoot"><button className="btn btn-secondary" onClick={onClose}>Cancel</button>{isEdit&&hasNext&&<button className="btn btn-secondary" onClick={()=>save(true)} disabled={saving}>{saving?'Saving…':'Save & Next'}</button>}<button className="btn btn-primary" onClick={()=>save(false)} disabled={saving}>{saving?'Saving…':isEdit?'Save Changes':'Add'}</button></div></div></div>);
 }
 
 // ── Bulk Edit Modal ───────────────────────────────────────────────────────────
@@ -666,7 +676,7 @@ function Dashboard({settings}){
   const [yMin,setYMin]=useState('');const [yMax,setYMax]=useState('');
   const [byMin,setByMin]=useState('');const [byMax,setByMax]=useState('');
 
-  useEffect(()=>{authFetch(`${API}/api/categories`).then(r=>r.json()).then(setCats);},[]);
+  useEffect(()=>{authFetch(`${API}/api/categories`).then(r=>r.json()).then(d=>setCats((d||[]).slice().sort((a,b)=>String(a).localeCompare(String(b),undefined,{sensitivity:'base'}))));},[]);
   // Always-current unfiltered balance
   useEffect(()=>{
     authFetch(`${API}/api/summary`).then(r=>r.json()).then(setTotalBal);
@@ -1245,7 +1255,7 @@ function ImportHistory({sessions,onUndo,onChanged,setToast}){
   const [open,setOpen]=useState(null);const [rows,setRows]=useState([]);const [loading,setLoading]=useState(null);const [editTx,setEditTx]=useState(null);
   const [settings,setSettings]=useState({person1_name:'Person 1',person2_name:'Person 2'});
   const [categories,setCategories]=useState([]);
-  useEffect(()=>{authFetch(`${API}/api/settings`).then(r=>r.json()).then(setSettings);authFetch(`${API}/api/categories`).then(r=>r.json()).then(setCategories);},[]);
+  useEffect(()=>{authFetch(`${API}/api/settings`).then(r=>r.json()).then(setSettings);authFetch(`${API}/api/categories`).then(r=>r.json()).then(d=>setCategories((d||[]).slice().sort((a,b)=>String(a).localeCompare(String(b),undefined,{sensitivity:'base'}))));},[]);
   const loadRows=async id=>{
     if(open===id){setOpen(null);setRows([]);return;}
     setLoading(id);setOpen(id);
@@ -1386,6 +1396,76 @@ function ImportPage(){
   </div>);
 }
 
+// ── Rules ─────────────────────────────────────────────────────────────────────
+function RulesPage({categories}){
+  const [rules,setRules]=useState([]);
+  const [newRule,setNewRule]=useState({pattern:'',category:categories.includes('Unassigned')?'Unassigned':(categories[0]||''),use_regex:false});
+  const [ruleErr,setRuleErr]=useState('');
+  const [sugg,setSugg]=useState([]);const [showSugg,setShowSugg]=useState(false);
+  const [preview,setPreview]=useState(null);
+  const [toast,setToast]=useState('');
+  const loadRules=()=>authFetch(`${API}/api/rules`).then(r=>r.json()).then(setRules);
+  useEffect(()=>{loadRules();},[]);
+  useEffect(()=>{if(!newRule.category&&categories.length)setNewRule(r=>({...r,category:categories.includes('Unassigned')?'Unassigned':categories[0]}));},[categories]);
+  const addRule=async()=>{if(!newRule.pattern.trim()){setRuleErr('Enter text to match, e.g. Cinnamon Gate.');return;}const r=await authFetch(`${API}/api/rules`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...newRule,apply_existing:true})});if(r.ok){const d=await r.json();setNewRule({pattern:'',category:newRule.category,use_regex:false});setRuleErr('');loadRules();setToast(d.updated?`Rule added and ${d.updated} transactions updated`:'Rule added');}else{const d=await r.json();setRuleErr(d.detail||'Error');}};
+  const addSugg=async s=>{await authFetch(`${API}/api/rules`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pattern:s.pattern,category:s.category,use_regex:false,apply_existing:true})});loadRules();setSugg(p=>p.filter(x=>x.pattern!==s.pattern));setToast('Rule added');};
+  const delRule=async id=>{await authFetch(`${API}/api/rules/${id}`,{method:'DELETE'});loadRules();setToast('Rule deleted');};
+  const togRule=async(id,en)=>{await authFetch(`${API}/api/rules/${id}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:en?1:0})});loadRules();};
+  const previewApply=async()=>{const c=await authFetch(`${API}/api/rules/preview`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({scope:'all'})}).then(r=>r.json());if(!c.length){setToast('No transactions would change.');return;}setPreview(c);};
+  const applySelected=async ids=>{const r=await authFetch(`${API}/api/rules/apply`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids})}).then(r=>r.json());setPreview(null);setToast(`Updated ${r.updated} transactions`);};
+  const loadSugg=()=>{
+    Promise.all([
+      authFetch(`${API}/api/rules/suggestions`).then(r=>r.json()),
+      authFetch(`${API}/api/rules`).then(r=>r.json())
+    ]).then(([suggestions, existing])=>{
+      const existingPatterns=new Set((existing||[]).map(r=>r.pattern.toLowerCase()));
+      const filtered=(suggestions||[]).filter(s=>!existingPatterns.has(s.pattern.toLowerCase()));
+      setSugg(filtered);setShowSugg(true);
+    });
+  };
+  return(<div>
+    <div className="page-header"><div><h2>Rules</h2><p>If transaction details include this text, allocate a category.</p></div></div>
+    <div className="card card-padded">
+      <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:12,flexWrap:'wrap',gap:8}}>
+        <div className="sec-title" style={{marginTop:0,marginBottom:0}}>Categorisation rules</div>
+        <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+          <button className="btn btn-secondary btn-sm" onClick={loadSugg}><I n="zap" s={13}/>Suggest rules</button>
+          <button className="btn btn-secondary btn-sm" onClick={previewApply}><I n="filter" s={13}/>Preview & apply</button>
+        </div>
+      </div>
+      {showSugg&&sugg.length>0&&<div style={{marginBottom:14,padding:14,background:'var(--accent-light)',borderRadius:'var(--radius)',border:'1px solid #bdddd4'}}>
+        <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:10}}>
+          <p style={{fontSize:13,fontWeight:600,color:'var(--accent)'}}>Suggested rules from your transaction history</p>
+          <button className="btn btn-ghost btn-sm" onClick={()=>setShowSugg(false)}><I n="x" s={13}/></button>
+        </div>
+        {sugg.map(s=>(<div key={s.pattern} className="suggestion-row"><span style={{fontFamily:'DM Mono',fontSize:12.5,flex:1}}>{s.pattern}</span><span style={{color:'var(--text3)'}}>→</span><span style={{fontWeight:500,color:'var(--accent)',minWidth:80}}>{s.category}</span><span className="conf-badge">{Math.round(s.confidence*100)}%</span><span style={{fontSize:12,color:'var(--text3)',minWidth:50}}>{s.count} txns</span><button className="btn btn-primary btn-sm" onClick={()=>addSugg(s)}>Add</button></div>))}
+      </div>}
+      {showSugg&&sugg.length===0&&<p style={{fontSize:13,color:'var(--text3)',marginBottom:12}}>No new suggestions yet. Categorise a few transactions, then try again.</p>}
+      {rules.length===0&&<p style={{color:'var(--text3)',fontSize:13,marginBottom:12}}>No rules yet. Add one below, for example: if details include Cinnamon Gate → Food.</p>}
+      {rules.map(r=>(<div key={r.id} className="rule-row" style={{opacity:r.enabled?1:.5}}>
+        <span style={{fontSize:11.5,color:'var(--text3)',minWidth:90}}>If details include</span>
+        <span style={{fontFamily:'DM Mono',fontSize:12,background:'var(--surface)',border:'1px solid var(--border)',padding:'2px 8px',borderRadius:4,flex:1,overflow:'hidden',textOverflow:'ellipsis'}}>{r.pattern}</span>
+        <span style={{color:'var(--text3)'}}>→</span>
+        <span style={{fontWeight:500,color:'var(--accent)',minWidth:80}}>{r.category}</span>
+        <span style={{fontSize:10.5,padding:'2px 7px',borderRadius:100,background:'var(--border)',color:'var(--text2)'}}>{r.use_regex?'regex':'contains'}</span>
+        <label style={{display:'flex',alignItems:'center',gap:4,fontSize:12,cursor:'pointer',color:'var(--text2)'}}><input type="checkbox" checked={!!r.enabled} onChange={e=>togRule(r.id,e.target.checked)}/>On</label>
+        <button className="btn btn-ghost btn-sm" style={{color:'var(--danger)'}} onClick={()=>delRule(r.id)}><I n="trash" s={13}/></button>
+      </div>))}
+      <div style={{display:'grid',gridTemplateColumns:'1fr auto 1fr auto auto',gap:8,alignItems:'end',marginTop:12,padding:12,background:'var(--surface2)',borderRadius:'var(--radius-sm)'}}>
+        <div className="form-group"><label className="form-label">If details include</label><input className="form-input" placeholder="e.g. Cinnamon Gate" value={newRule.pattern} onChange={e=>setNewRule(r=>({...r,pattern:e.target.value}))} onKeyDown={e=>e.key==='Enter'&&addRule()}/></div>
+        <span style={{paddingBottom:10,color:'var(--text3)',fontWeight:600}}>→</span>
+        <div className="form-group"><label className="form-label">Category</label><select className="form-select" value={newRule.category} onChange={e=>setNewRule(r=>({...r,category:e.target.value}))}>{categories.map(c=><option key={c}>{c}</option>)}</select></div>
+        <div className="form-group" style={{justifyContent:'flex-end',paddingBottom:10}}><label style={{display:'flex',alignItems:'center',gap:6,fontSize:13,cursor:'pointer'}}><input type="checkbox" checked={newRule.use_regex} onChange={e=>setNewRule(r=>({...r,use_regex:e.target.checked}))}/>Regex</label></div>
+        <div style={{paddingBottom:10}}><button className="btn btn-primary btn-sm" onClick={addRule}><I n="plus" s={13}/>Add rule</button></div>
+      </div>
+      {ruleErr&&<p style={{color:'var(--danger)',fontSize:12.5,marginTop:6}}>{ruleErr}</p>}
+      <p className="form-hint" style={{marginTop:8}}>New imports use these rules first. Adding a rule also updates existing matching transactions. Toggle Off to disable a rule without deleting it.</p>
+    </div>
+    {preview&&<RulePreviewModal changes={preview} onClose={()=>setPreview(null)} onApply={applySelected}/>}
+    {toast&&<Toast msg={toast} onDone={()=>setToast('')}/>}
+  </div>);
+}
+
 // ── Settings ──────────────────────────────────────────────────────────────────
 function SettingsPage({settings,onSave,categories,onCategoriesChange}){
   const [names,setNames]=useState({person1_name:settings.person1_name,person2_name:settings.person2_name});
@@ -1394,11 +1474,6 @@ function SettingsPage({settings,onSave,categories,onCategoriesChange}){
   const [dupCfg,setDupCfg]=useState({dup_match_date:true,dup_match_amount:true,dup_match_merchant:true,dup_date_tolerance:3,dup_merchant_threshold:90});
   const [newCat,setNewCat]=useState('');const [catErr,setCatErr]=useState('');
   const [editCat,setEditCat]=useState(null);const [editVal,setEditVal]=useState('');
-  const [rules,setRules]=useState([]);
-  const [newRule,setNewRule]=useState({pattern:'',category:categories[0]||'',use_regex:false});
-  const [ruleErr,setRuleErr]=useState('');
-  const [sugg,setSugg]=useState([]);const [showSugg,setShowSugg]=useState(false);
-  const [preview,setPreview]=useState(null);
   const [toast,setToast]=useState('');
   const [restoreFile,setRestoreFile]=useState(null);
   const [restoring,setRestoring]=useState(false);
@@ -1419,7 +1494,6 @@ function SettingsPage({settings,onSave,categories,onCategoriesChange}){
   };
 
   useEffect(()=>{
-    loadRules();
     loadAudit();
     authFetch(`${API}/api/settings`).then(r=>r.json()).then(d=>{
       setP1bal(d.person1_starting_balance||'0');setP2bal(d.person2_starting_balance||'0');
@@ -1427,7 +1501,6 @@ function SettingsPage({settings,onSave,categories,onCategoriesChange}){
     });
   },[]);
 
-  const loadRules=()=>authFetch(`${API}/api/rules`).then(r=>r.json()).then(setRules);
   const loadAudit=()=>authFetch(`${API}/api/audit?limit=20`).then(r=>r.json()).then(setAuditRows);
   const saveNames=async()=>{await authFetch(`${API}/api/settings`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(names)});onSave(names);setSaved(true);setTimeout(()=>setSaved(false),2000);};
   const saveBals=async()=>{await authFetch(`${API}/api/settings`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({person1_starting_balance:parseFloat(p1bal)||0,person2_starting_balance:parseFloat(p2bal)||0})});setToast('Starting balances saved');};
@@ -1435,23 +1508,6 @@ function SettingsPage({settings,onSave,categories,onCategoriesChange}){
   const addCat=async()=>{if(!newCat.trim()){setCatErr('Name required.');return;}const r=await authFetch(`${API}/api/categories`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:newCat.trim()})});if(r.ok){setNewCat('');setCatErr('');onCategoriesChange();setToast('Category added');}else{const d=await r.json();setCatErr(d.detail||'Error');}};
   const delCat=async n=>{await authFetch(`${API}/api/categories/${encodeURIComponent(n)}`,{method:'DELETE'});onCategoriesChange();setToast(`"${n}" deleted`);};
   const renameCat=async()=>{if(!editVal.trim())return;await authFetch(`${API}/api/categories/${encodeURIComponent(editCat)}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:editVal.trim()})});setEditCat(null);onCategoriesChange();setToast('Renamed');};
-  const addRule=async()=>{if(!newRule.pattern.trim()){setRuleErr('Pattern required.');return;}const r=await authFetch(`${API}/api/rules`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(newRule)});if(r.ok){setNewRule({pattern:'',category:categories[0]||'',use_regex:false});setRuleErr('');loadRules();setToast('Rule added');}else{const d=await r.json();setRuleErr(d.detail||'Error');}};
-  const addSugg=async s=>{await authFetch(`${API}/api/rules`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pattern:s.pattern,category:s.category,use_regex:false})});loadRules();setSugg(p=>p.filter(x=>x.pattern!==s.pattern));setToast('Rule added');};
-  const delRule=async id=>{await authFetch(`${API}/api/rules/${id}`,{method:'DELETE'});loadRules();setToast('Rule deleted');};
-  const togRule=async(id,en)=>{await authFetch(`${API}/api/rules/${id}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:en?1:0})});loadRules();};
-  const previewApply=async()=>{const c=await authFetch(`${API}/api/rules/preview`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({scope:'pending'})}).then(r=>r.json());if(!c.length){setToast('No pending transactions would change.');return;}setPreview(c);};
-  const applySelected=async ids=>{const r=await authFetch(`${API}/api/rules/apply`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids})}).then(r=>r.json());setPreview(null);setToast(`Updated ${r.updated} transactions`);};
-  const loadSugg=()=>{
-    Promise.all([
-      authFetch(`${API}/api/rules/suggestions`).then(r=>r.json()),
-      authFetch(`${API}/api/rules`).then(r=>r.json())
-    ]).then(([suggestions, existing])=>{
-      const existingPatterns=new Set((existing||[]).map(r=>r.pattern.toLowerCase()));
-      const filtered=(suggestions||[]).filter(s=>!existingPatterns.has(s.pattern.toLowerCase()));
-      setSugg(filtered);setShowSugg(true);
-    });
-  };
-
   const exportXlsx=async()=>{try{await downloadAuthFile(`${API}/api/export/xlsx`,'banking_export.xlsx');}catch{setToast('Export failed');}};
 
   return(<div>
@@ -1505,40 +1561,8 @@ function SettingsPage({settings,onSave,categories,onCategoriesChange}){
       </div>
 
       <div className="card card-padded" style={{gridColumn:'1/-1'}}>
-        <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:12,flexWrap:'wrap',gap:8}}>
-          <div className="sec-title" style={{marginTop:0,marginBottom:0}}>Categorisation Rules</div>
-          <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
-            <button className="btn btn-secondary btn-sm" onClick={loadSugg}><I n="zap" s={13}/>Suggest rules</button>
-            <button className="btn btn-secondary btn-sm" onClick={previewApply}><I n="filter" s={13}/>Preview & apply to pending</button>
-          </div>
-        </div>
-        {showSugg&&sugg.length>0&&<div style={{marginBottom:14,padding:14,background:'var(--accent-light)',borderRadius:'var(--radius)',border:'1px solid #bdddd4'}}>
-          <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:10}}>
-            <p style={{fontSize:13,fontWeight:600,color:'var(--accent)'}}>Suggested rules from your transaction history</p>
-            <button className="btn btn-ghost btn-sm" onClick={()=>setShowSugg(false)}><I n="x" s={13}/></button>
-          </div>
-          {sugg.map(s=>(<div key={s.pattern} className="suggestion-row"><span style={{fontFamily:'DM Mono',fontSize:12.5,flex:1}}>{s.pattern}</span><span style={{color:'var(--text3)'}}>→</span><span style={{fontWeight:500,color:'var(--accent)',minWidth:80}}>{s.category}</span><span className="conf-badge">{Math.round(s.confidence*100)}%</span><span style={{fontSize:12,color:'var(--text3)',minWidth:50}}>{s.count} txns</span><button className="btn btn-primary btn-sm" onClick={()=>addSugg(s)}>Add</button></div>))}
-        </div>}
-        {showSugg&&sugg.length===0&&<p style={{fontSize:13,color:'var(--text3)',marginBottom:12}}>No new suggestions — good coverage already.</p>}
-        {rules.length===0&&<p style={{color:'var(--text3)',fontSize:13,marginBottom:12}}>No rules yet.</p>}
-        {rules.map(r=>(<div key={r.id} className="rule-row" style={{opacity:r.enabled?1:.5}}>
-          <span style={{fontSize:11.5,color:'var(--text3)',minWidth:55}}>If merchant</span>
-          <span style={{fontFamily:'DM Mono',fontSize:12,background:'var(--surface)',border:'1px solid var(--border)',padding:'2px 8px',borderRadius:4,flex:1,overflow:'hidden',textOverflow:'ellipsis'}}>{r.pattern}</span>
-          <span style={{color:'var(--text3)'}}>→</span>
-          <span style={{fontWeight:500,color:'var(--accent)',minWidth:80}}>{r.category}</span>
-          <span style={{fontSize:10.5,padding:'2px 7px',borderRadius:100,background:'var(--border)',color:'var(--text2)'}}>{r.use_regex?'regex':'contains'}</span>
-          <label style={{display:'flex',alignItems:'center',gap:4,fontSize:12,cursor:'pointer',color:'var(--text2)'}}><input type="checkbox" checked={!!r.enabled} onChange={e=>togRule(r.id,e.target.checked)}/>On</label>
-          <button className="btn btn-ghost btn-sm" style={{color:'var(--danger)'}} onClick={()=>delRule(r.id)}><I n="trash" s={13}/></button>
-        </div>))}
-        <div style={{display:'grid',gridTemplateColumns:'1fr auto 1fr auto auto',gap:8,alignItems:'end',marginTop:12,padding:12,background:'var(--surface2)',borderRadius:'var(--radius-sm)'}}>
-          <div className="form-group"><label className="form-label">Pattern</label><input className="form-input" placeholder="e.g. woolworths" value={newRule.pattern} onChange={e=>setNewRule(r=>({...r,pattern:e.target.value}))}/></div>
-          <span style={{paddingBottom:10,color:'var(--text3)',fontWeight:600}}>→</span>
-          <div className="form-group"><label className="form-label">Category</label><select className="form-select" value={newRule.category} onChange={e=>setNewRule(r=>({...r,category:e.target.value}))}>{categories.map(c=><option key={c}>{c}</option>)}</select></div>
-          <div className="form-group" style={{justifyContent:'flex-end',paddingBottom:10}}><label style={{display:'flex',alignItems:'center',gap:6,fontSize:13,cursor:'pointer'}}><input type="checkbox" checked={newRule.use_regex} onChange={e=>setNewRule(r=>({...r,use_regex:e.target.checked}))}/>Regex</label></div>
-          <div style={{paddingBottom:10}}><button className="btn btn-primary btn-sm" onClick={addRule}><I n="plus" s={13}/>Add</button></div>
-        </div>
-        {ruleErr&&<p style={{color:'var(--danger)',fontSize:12.5,marginTop:6}}>{ruleErr}</p>}
-        <p className="form-hint" style={{marginTop:8}}>Rules apply top-to-bottom to new/pending transactions. Toggle "On" to disable without deleting. "Preview & apply to pending" only touches transactions without a split.</p>
+        <div className="sec-title" style={{marginTop:0}}>Categorisation rules</div>
+        <p style={{fontSize:13,color:'var(--text2)',marginBottom:0}}>Add and manage rules on the <strong>Rules</strong> tab. Example: if details include Cinnamon Gate, allocate Food.</p>
       </div>
     </div>
     <div className="card card-padded" style={{marginTop:24}}>
@@ -1566,7 +1590,6 @@ function SettingsPage({settings,onSave,categories,onCategoriesChange}){
       </div>
       {auditRows.length===0?<p style={{fontSize:13,color:'var(--text3)'}}>No activity yet.</p>:<table style={{width:'100%',fontSize:12.5,borderCollapse:'collapse'}}><thead><tr><th style={{textAlign:'left',padding:'6px 8px',borderBottom:'1px solid var(--border)'}}>Time</th><th style={{textAlign:'left',padding:'6px 8px',borderBottom:'1px solid var(--border)'}}>Action</th><th style={{textAlign:'left',padding:'6px 8px',borderBottom:'1px solid var(--border)'}}>Entity</th><th style={{textAlign:'left',padding:'6px 8px',borderBottom:'1px solid var(--border)'}}>Details</th></tr></thead><tbody>{auditRows.map(r=><tr key={r.id}><td style={{padding:'6px 8px',borderBottom:'1px solid var(--border)',fontFamily:'DM Mono'}}>{r.created_at}</td><td style={{padding:'6px 8px',borderBottom:'1px solid var(--border)'}}>{r.action}</td><td style={{padding:'6px 8px',borderBottom:'1px solid var(--border)'}}>{r.entity_type}{r.entity_id?` #${r.entity_id}`:''}</td><td style={{padding:'6px 8px',borderBottom:'1px solid var(--border)',color:'var(--text2)',maxWidth:360,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{r.details||'{}'}</td></tr>)}</tbody></table>}
     </div>
-    {preview&&<RulePreviewModal changes={preview} onClose={()=>setPreview(null)} onApply={applySelected}/>}
     {toast&&<Toast msg={toast} onDone={()=>setToast('')}/>}
   </div>);
 }
@@ -1630,13 +1653,13 @@ function App(){
     fetch(`${API}/api/auth/login`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:''})}).then(r=>r.json()).then(d=>{setToken(d.token);setAuthed(true);});
   },[ck,authed,pwReq]);
 
-  const loadCats=()=>authFetch(`${API}/api/categories`).then(r=>r.json()).then(setCategories);
+  const loadCats=()=>authFetch(`${API}/api/categories`).then(r=>r.json()).then(d=>setCategories((d||[]).slice().sort((a,b)=>String(a).localeCompare(String(b),undefined,{sensitivity:'base'}))));
 
   if(ck)return null;
   if(!authed&&pwReq)return <LockScreen onUnlock={()=>setAuthed(true)}/>;
   if(!authed)return null;
 
-  const nav=[{id:'dashboard',label:'Dashboard',icon:'home'},{id:'transactions',label:'Transactions',icon:'list'},{id:'import',label:'Import',icon:'upload'},{id:'settings',label:'Settings',icon:'settings'}];
+  const nav=[{id:'dashboard',label:'Dashboard',icon:'home'},{id:'transactions',label:'Transactions',icon:'list'},{id:'import',label:'Import',icon:'upload'},{id:'rules',label:'Rules',icon:'filter'},{id:'settings',label:'Settings',icon:'settings'}];
   return(<div className="app">
     <aside className="sidebar">
       <div className="sidebar-logo"><h1>Bank<span>ing</span></h1><div style={{fontSize:12,color:'var(--text3)',marginTop:2}}>{settings.person1_name} & {settings.person2_name}</div></div>
@@ -1647,6 +1670,7 @@ function App(){
       {page==='dashboard'&&<Dashboard settings={settings}/>}
       {page==='transactions'&&<Transactions settings={settings} categories={categories}/>}
       {page==='import'&&<ImportPage/>}
+      {page==='rules'&&<RulesPage categories={categories}/>}
       {page==='settings'&&<SettingsPage settings={settings} onSave={s=>setSettings(s)} categories={categories} onCategoriesChange={loadCats}/>}
     </main>
   </div>);

@@ -177,6 +177,59 @@ class ApiWorkflowTests(unittest.TestCase):
         self.assertEqual(attach.status_code, 200, attach.text)
         self.assertGreaterEqual(attach.json()["updated"], 1)
 
+    def test_categories_sorted_and_keyword_false_positives(self):
+        cats = self.client.get("/api/categories", headers=self.headers).json()
+        self.assertEqual(cats, sorted(cats, key=lambda s: s.lower()))
+
+        headed = (
+            '"Transaction Date","Description","Amount","Balance"\n'
+            '"20/12/2026","Transfer to Anthony Ubank CommBank app Maldives Accommodation","-293","8683.01"\n'
+            '"19/12/2026","Transfer to Vinisha Madhuwanthi CommBank app Sri Lanka Tour","-1510","6996.27"\n'
+            '"19/12/2026","Transfer from xx6717 CommBank app Sri Lanka Tour","1510","8506.27"\n'
+            '"20/12/2026","Daniel\'s Donuts (Parkmore Shopping Centre)","-4.9","8486.01"\n'
+            '"19/12/2026","Rozzi\'s Italian Canteen (Chadstone)","-5.36","6990.91"\n'
+            '"17/12/2026","Cinnamon Gate (Noble Park)","-19.5","7006.27"\n'
+            '"16/12/2026","New Lanka Restaurant","-7.5","5041.77"\n'
+        ).encode()
+        parsed = self.client.post(
+            "/api/import/commbank/parse",
+            headers=self.headers,
+            files={"file": ("cats.csv", headed, "text/csv")},
+        )
+        self.assertEqual(parsed.status_code, 200, parsed.text)
+        by_merchant = {r["merchant"]: r["category"] for r in parsed.json()["rows"]}
+        self.assertEqual(by_merchant["Transfer to Anthony Ubank CommBank app Maldives Accommodation"], "Transfer")
+        self.assertEqual(by_merchant["Transfer to Vinisha Madhuwanthi CommBank app Sri Lanka Tour"], "Transfer")
+        self.assertEqual(by_merchant["Transfer from xx6717 CommBank app Sri Lanka Tour"], "Income")
+        self.assertEqual(by_merchant["Daniel's Donuts (Parkmore Shopping Centre)"], "Food")
+        self.assertEqual(by_merchant["Rozzi's Italian Canteen (Chadstone)"], "Food")
+        self.assertEqual(by_merchant["Cinnamon Gate (Noble Park)"], "Unassigned")
+        self.assertEqual(by_merchant["New Lanka Restaurant"], "Food")
+
+        created = self.client.post("/api/transactions", headers=self.headers, json={
+            "date": "2026-12-17", "value_date": "2026-12-17", "amount": -19.5,
+            "merchant": "Cinnamon Gate (Noble Park)", "category": "Unassigned", "notes": None,
+            "person1_pct": 0.5, "is_transfer": False, "is_starting_balance": False,
+        })
+        self.assertEqual(created.status_code, 200, created.text)
+        rule = self.client.post("/api/rules", headers=self.headers, json={
+            "pattern": "Cinnamon Gate", "category": "Food", "use_regex": False, "apply_existing": True,
+        })
+        self.assertEqual(rule.status_code, 200, rule.text)
+        self.assertGreaterEqual(rule.json()["updated"], 1)
+        txs = self.client.get("/api/transactions", headers=self.headers).json()["transactions"]
+        cinnamon = [t for t in txs if "Cinnamon Gate" in t["merchant"]]
+        self.assertTrue(cinnamon)
+        self.assertTrue(all(t["category"] == "Food" for t in cinnamon))
+
+        again = self.client.post(
+            "/api/import/commbank/parse",
+            headers=self.headers,
+            files={"file": ("cats.csv", headed, "text/csv")},
+        )
+        cinnamon_row = [r for r in again.json()["rows"] if "Cinnamon Gate" in r["merchant"]][0]
+        self.assertEqual(cinnamon_row["category"], "Food")
+
 
 if __name__ == "__main__":
     unittest.main()
