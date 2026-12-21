@@ -2,6 +2,7 @@ services:
   backend:
     build:
       context: ./backend
+      network: host
       args:
         BUILD_DATE: ${BUILD_DATE:-}
         GIT_SHA: ${GIT_SHA:-unknown}
@@ -19,6 +20,7 @@ services:
   frontend:
     build:
       context: ./frontend
+      network: host
       args:
         BUILD_DATE: ${BUILD_DATE:-}
         GIT_SHA: ${GIT_SHA:-unknown}
